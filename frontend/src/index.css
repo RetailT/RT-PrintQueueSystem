@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-/* click hand pointer */
+/* Show a pointer cursor on clickable elements */
 @layer base {
   a[href],
   button:not(:disabled) {
@@ -11,6 +11,12 @@
   }
 }
 
+/* Hide the built-in password reveal and clear icons in Edge */
+input[type="password"]::-ms-reveal,
+input[type="password"]::-ms-clear {
+  display: none;
+}
+
 body {
   font-family: Archivo, system-ui, sans-serif;
   color: #fff;
@@ -19,7 +25,7 @@ body {
               radial-gradient(circle at 0% 100%, #ff6a0033, transparent 40%), #000;
 }
 .glass { background: #ffffff12; border: 1px solid #ffffff26; backdrop-filter: blur(14px); }
-/* token stub eke kapana iri */
+/* Tear line on the token stub */
 .tear { border-top: 3px dashed #00000040; }
 
 @media print {
