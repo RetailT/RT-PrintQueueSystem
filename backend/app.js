@@ -18,13 +18,14 @@ const getPool = () => (poolPromise ??= new sql.ConnectionPool({
   },
 }).connect().catch((e) => { poolPromise = undefined; throw e; }));
 
+// Sri Lanka time (UTC+5:30), compatible with SQL Server 2008 R2
 const NOW = `CAST(DATEADD(MINUTE, 330, SYSUTCDATETIME()) AS DATETIME2(0))`;
 const handle = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch((e) => {
   console.error(e);
   res.status(500).json({ error: 'Server error. Try again.' });
 });
 
-// ---- auth helpers ----
+// ---- Auth helpers ----
 const sign = (body) => {
   if (!process.env.AUTH_SECRET) throw new Error('AUTH_SECRET missing');
   return crypto.createHmac('sha256', process.env.AUTH_SECRET).update(body).digest('base64url');
@@ -54,7 +55,7 @@ app.post('/api/register', handle(async (req, res) => {
       .input('u', sql.NVarChar(30), name)
       .input('p', sql.VarChar(200), `${salt}:${hash(String(password), salt)}`)
       .input('s', sql.Int, Number(sectionId))
-      .query('INSERT INTO Users (Username, PasswordHash, SectionId) VALUES (@u, @p, @s)');
+      .query('INSERT INTO dbo.tb_QUEUE_USERS (Username, PasswordHash, SectionId) VALUES (@u, @p, @s)');
   } catch (e) {
     if (e.number === 2627 || e.number === 2601) return res.status(409).json({ error: 'Username already taken' });
     throw e;
@@ -66,7 +67,7 @@ app.post('/api/login', handle(async (req, res) => {
   const { username = '', password = '' } = req.body || {};
   const r = await (await getPool()).request()
     .input('u', sql.NVarChar(30), String(username).trim())
-    .query('SELECT Username, PasswordHash, SectionId FROM Users WHERE Username=@u');
+    .query('SELECT Username, PasswordHash, SectionId FROM dbo.tb_QUEUE_USERS WHERE Username=@u');
   const user = r.recordset[0];
   const [salt, stored] = user ? user.PasswordHash.split(':') : [];
   if (!user || !same(hash(String(password), salt), stored))
@@ -77,15 +78,15 @@ app.post('/api/login', handle(async (req, res) => {
   res.json({ token: `${body}.${sign(body)}`, name: user.Username });
 }));
 
-// ---- queue ----
+// ---- Queue ----
 app.get('/api/queue', handle(async (req, res) => {
   const r = await (await getPool()).request().query(`
     DECLARE @today DATE = CAST(${NOW} AS DATE);
     SELECT s.IDX AS id, s.Name AS name, s.Detail AS detail, s.Prefix AS prefix,
       MAX(CASE WHEN t.Status='serving' THEN t.TokenNo END) AS serving,
       COUNT(CASE WHEN t.Status='waiting' THEN 1 END) AS waiting
-    FROM Sections s
-    LEFT JOIN Tokens t ON t.SectionId=s.IDX AND t.TokenDate=@today
+    FROM dbo.tb_QUEUE_SECTIONS s
+    LEFT JOIN dbo.tb_QUEUE_TOKENS t ON t.SectionId=s.IDX AND t.TokenDate=@today
     GROUP BY s.IDX, s.Name, s.Detail, s.Prefix ORDER BY s.IDX;`);
   res.json(r.recordset);
 }));
@@ -97,23 +98,23 @@ app.post('/api/tokens', handle(async (req, res) => {
     SET NOCOUNT ON; SET XACT_ABORT ON;
     BEGIN TRAN;
     DECLARE @now DATETIME2(0) = ${NOW};
-    DECLARE @no INT = (SELECT ISNULL(MAX(TokenNo),0)+1 FROM Tokens WITH (UPDLOCK, HOLDLOCK)
+    DECLARE @no INT = (SELECT ISNULL(MAX(TokenNo),0)+1 FROM dbo.tb_QUEUE_TOKENS WITH (UPDLOCK, HOLDLOCK)
       WHERE SectionId=@sid AND TokenDate=CAST(@now AS DATE));
-    INSERT INTO Tokens (SectionId, TokenNo, TokenDate, CreatedAt)
+    INSERT INTO dbo.tb_QUEUE_TOKENS (SectionId, TokenNo, TokenDate, CreatedAt)
       VALUES (@sid, @no, CAST(@now AS DATE), @now);
     COMMIT;
     SELECT Prefix AS prefix, @no AS no, Name AS section,
       CONVERT(VARCHAR(10), @now, 23) AS date, CONVERT(VARCHAR(5), @now, 108) AS time
-    FROM Sections WHERE IDX=@sid;`);
+    FROM dbo.tb_QUEUE_SECTIONS WHERE IDX=@sid;`);
   res.status(201).json(r.recordset[0]);
 }));
 
-// only login user's section
+// Returns only the logged-in user's section
 app.get('/api/counter', auth, handle(async (req, res) => {
   const r = await (await getPool()).request().input('sid', sql.Int, req.user.sectionId).query(`
     DECLARE @today DATE = CAST(${NOW} AS DATE);
-    SELECT Name AS name, Prefix AS prefix FROM Sections WHERE IDX=@sid;
-    SELECT TokenNo AS no, Status AS status FROM Tokens
+    SELECT Name AS name, Prefix AS prefix FROM dbo.tb_QUEUE_SECTIONS WHERE IDX=@sid;
+    SELECT TokenNo AS no, Status AS status FROM dbo.tb_QUEUE_TOKENS
       WHERE SectionId=@sid AND TokenDate=@today AND Status<>'done' ORDER BY TokenNo;`);
   const [[section], tokens] = r.recordsets;
   res.json({
@@ -126,15 +127,15 @@ app.get('/api/counter', auth, handle(async (req, res) => {
 app.post('/api/next', auth, handle(async (req, res) => {
   await (await getPool()).request()
     .input('sid', sql.Int, req.user.sectionId)
-    .input('res', sql.NVarChar(50), `next-${req.user.sectionId}`)
+    .input('res', sql.NVarChar(50), `queue-next-${req.user.sectionId}`)
     .query(`
     SET NOCOUNT ON; SET XACT_ABORT ON;
     BEGIN TRAN;
     EXEC sp_getapplock @Resource=@res, @LockMode='Exclusive';
     DECLARE @today DATE = CAST(${NOW} AS DATE);
-    UPDATE Tokens SET Status='done'
+    UPDATE dbo.tb_QUEUE_TOKENS SET Status='done'
       WHERE SectionId=@sid AND TokenDate=@today AND Status='serving';
-    WITH n AS (SELECT TOP 1 * FROM Tokens
+    WITH n AS (SELECT TOP 1 * FROM dbo.tb_QUEUE_TOKENS
       WHERE SectionId=@sid AND TokenDate=@today AND Status='waiting' ORDER BY TokenNo)
     UPDATE n SET Status='serving';
     COMMIT;`);
