@@ -4,6 +4,17 @@ const code = (prefix, no) => (no ? `${prefix}-${String(no).padStart(3, '0')}` : 
 const primary = 'rounded-xl bg-orange-500 p-3 font-semibold text-black disabled:opacity-50';
 const field = 'glass w-full rounded-xl p-3';
 
+// The login lasts in this browser tab until 10 minutes pass without activity
+const SESSION_KEY = 'counterUser';
+const ACTIVE_KEY = 'counterActive';
+const IDLE_LIMIT = 10 * 60 * 1000;
+const isIdle = () => Date.now() - Number(sessionStorage.getItem(ACTIVE_KEY)) > IDLE_LIMIT;
+const markActive = () => sessionStorage.setItem(ACTIVE_KEY, String(Date.now()));
+
+// Activity on any page of the site keeps a valid login alive
+['pointerdown', 'pointermove', 'keydown', 'scroll', 'touchstart'].forEach((name) =>
+  window.addEventListener(name, () => { if (!isIdle()) markActive(); }));
+
 async function api(url, { body, token, method = 'GET' } = {}) {
   const res = await fetch(url, {
     method,
@@ -156,17 +167,17 @@ function Auth({ onLogin }) {
   }
 
   return (
-    <form onSubmit={submit} className="glass mx-auto max-w-sm space-y-3 rounded-3xl p-6">
+    <form onSubmit={submit} autoComplete="off" className="glass mx-auto max-w-sm space-y-3 rounded-3xl p-6">
       <h1 className="text-3xl font-black">{register ? 'Create account' : 'Section login'}</h1>
       <Alert text={message} />
       <input {...bind('username')} placeholder="Username" aria-label="Username" />
-      <PasswordInput key={`pw-${register}`} {...bind('password')} label="Password" />
+      <PasswordInput key={`pw-${register}`} {...bind('password')} label="Password" autoComplete="new-password" />
       {register && <>
         <select {...bind('sectionId')} aria-label="Section">
           <option value="" className="text-black">Select your section</option>
           {sections?.map((s) => <option key={s.id} value={s.id} className="text-black">{s.name}</option>)}
         </select>
-        <PasswordInput {...bind('code')} label="Register code" />
+        <PasswordInput {...bind('code')} label="Register code" autoComplete="new-password" />
       </>}
       <button className={`w-full ${primary}`}>{register ? 'Register' : 'Log in'}</button>
       <button type="button" onClick={() => { setRegister(!register); setMessage(''); }}
@@ -183,6 +194,7 @@ function Counter({ user, onLogout }) {
   const [failed, setFailed] = useState('');
 
   async function next() {
+    if (isIdle()) return onLogout();
     setBusy(true); setFailed('');
     try { await api('/api/next', { method: 'POST', token: user.token }); await load(); }
     catch (e) { if (e.status === 401) onLogout(); else setFailed(e.message); }
@@ -216,10 +228,34 @@ function Counter({ user, onLogout }) {
 
 function SectionCounter() {
   const [user, setUser] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('counterUser')); } catch { return null; }
+    try { return isIdle() ? null : JSON.parse(sessionStorage.getItem(SESSION_KEY)); } catch { return null; }
   });
-  const login = (u) => { localStorage.setItem('counterUser', JSON.stringify(u)); setUser(u); };
-  const logout = useCallback(() => { localStorage.removeItem('counterUser'); setUser(null); }, []);
+  const login = (u) => {
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify(u));
+    markActive();
+    setUser(u);
+  };
+  const logout = useCallback(() => { sessionStorage.removeItem(SESSION_KEY); setUser(null); }, []);
+
+  useEffect(() => {
+    // Remove the login saved by the first version
+    localStorage.removeItem(SESSION_KEY);
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    const check = () => { if (isIdle() || !sessionStorage.getItem(SESSION_KEY)) logout(); };
+    check();
+    window.addEventListener('pageshow', check);
+    document.addEventListener('visibilitychange', check);
+    const id = setInterval(check, 5000);
+    return () => {
+      window.removeEventListener('pageshow', check);
+      document.removeEventListener('visibilitychange', check);
+      clearInterval(id);
+    };
+  }, [user, logout]);
+
   return user ? <Counter user={user} onLogout={logout} /> : <Auth onLogin={login} />;
 }
 
